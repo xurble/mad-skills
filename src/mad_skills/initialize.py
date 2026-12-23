@@ -20,6 +20,11 @@ from mad_skills.paths import PROJECT_CONFIG, find_repo_root, find_toolkit_root
 
 Prompt = Callable[[str], str]
 
+_EOF_NO_FILES_MESSAGE = (
+    "Input ended before a prompt could be answered; no files were written. "
+    "Rerun with --yes to accept the detected defaults without prompts."
+)
+
 
 @dataclass(frozen=True)
 class ProjectDetection:
@@ -187,10 +192,13 @@ def initialize_interactive(
     if use_issues is True and github_enabled is None:
         github_enabled = True
     if github_enabled is None:
-        github_enabled = False if assume_yes else _yes(prompt("Use GitHub workflows? [y/N]: "))
+        github_enabled = False if assume_yes else _yes(_reply(prompt, "Use GitHub workflows? [y/N]: "))
     issues_enabled = use_issues
     if issues_enabled is None:
-        issues_enabled = False if assume_yes or not github_enabled else _yes(prompt("Use GitHub issues? [y/N]: "))
+        if assume_yes or not github_enabled:
+            issues_enabled = False
+        else:
+            issues_enabled = _yes(_reply(prompt, "Use GitHub issues? [y/N]: "))
     if issues_enabled and not github_enabled:
         raise MadSkillsError("GitHub issues require GitHub workflows; use --github with --issues")
     pending_labels = []
@@ -215,21 +223,26 @@ def initialize_interactive(
     )
     if not assume_yes:
         print(render_preview(proposals, repo_root))
-        if not _yes(prompt("Write these files? [y/N]: ")):
+        if not _yes(_reply(prompt, "Write these files? [y/N]: ")):
             raise MadSkillsError("Initialization cancelled; no files were written")
     write_proposals(proposals)
 
     if pending_repository_settings and (
         assume_yes
         or _yes(
-            prompt(
+            _reply(
+                prompt,
                 "Configure GitHub for squash-only merges, Conventional Commit squash titles, "
-                "and automatic branch deletion? [y/N]: "
+                "and automatic branch deletion? [y/N]: ",
+                eof_reply="",
             )
         )
     ):
         configure_repository(repo_root, github_config or {})
-    if pending_labels and (assume_yes or _yes(prompt(f"Create {len(pending_labels)} missing labels? [y/N]: "))):
+    if pending_labels and (
+        assume_yes
+        or _yes(_reply(prompt, f"Create {len(pending_labels)} missing labels? [y/N]: ", eof_reply=""))
+    ):
         create_labels(repo_root, pending_labels)
     return proposals
 
@@ -248,7 +261,7 @@ def _choose(
     choices: set[str],
     assume_yes: bool,
 ) -> str:
-    value = default if assume_yes else (prompt(message).strip() or default)
+    value = default if assume_yes else (_reply(prompt, message).strip() or default)
     if value not in choices:
         raise MadSkillsError(f"Expected one of {', '.join(sorted(choices))}; got {value!r}")
     return value
@@ -256,6 +269,15 @@ def _choose(
 
 def _yes(value: str) -> bool:
     return value.strip().lower() in {"y", "yes"}
+
+
+def _reply(prompt: Prompt, message: str, *, eof_reply: str | None = None) -> str:
+    try:
+        return prompt(message)
+    except EOFError as exc:
+        if eof_reply is not None:
+            return eof_reply
+        raise MadSkillsError(_EOF_NO_FILES_MESSAGE) from exc
 
 
 def _validate_check_command(check_command: str | None) -> None:

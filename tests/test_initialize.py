@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import io
 from pathlib import Path
 
 import pytest
@@ -233,3 +234,97 @@ github:
 
     assert result == 0
     assert len(configured) == 1
+
+
+def test_eof_at_write_prompt_raises_clean_error_without_writing(tmp_path: Path) -> None:
+    messages = []
+
+    def prompt(message: str) -> str:
+        messages.append(message)
+        raise EOFError
+
+    with pytest.raises(MadSkillsError) as error:
+        initialize_interactive(
+            tmp_path,
+            project_type="python",
+            profile="light",
+            use_github=False,
+            prompt=prompt,
+        )
+
+    assert messages == ["Write these files? [y/N]: "]
+    assert "no files were written" in str(error.value)
+    assert "--yes" in str(error.value)
+    assert not (tmp_path / ".agent").exists()
+    assert not (tmp_path / "AGENTS.md").exists()
+    assert not (tmp_path / "CLAUDE.md").exists()
+
+
+def test_eof_at_detection_prompt_raises_clean_error(tmp_path: Path) -> None:
+    def prompt(message: str) -> str:
+        raise EOFError
+
+    with pytest.raises(MadSkillsError, match="--yes"):
+        initialize_interactive(tmp_path, prompt=prompt)
+
+    assert not (tmp_path / ".agent").exists()
+
+
+def test_init_cli_eof_exits_cleanly(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setattr("sys.stdin", io.StringIO(""))
+    result = main(["init", str(tmp_path), "--type", "python", "--profile", "light", "--no-github"])
+
+    captured = capsys.readouterr()
+    assert result == 2
+    assert "no files were written" in captured.err
+    assert "--yes" in captured.err
+    assert "Traceback" not in captured.err
+    assert not (tmp_path / ".agent").exists()
+    assert not (tmp_path / "AGENTS.md").exists()
+
+
+def test_eof_at_later_github_prompts_skips_those_steps(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("mad_skills.initialize.require_gh", lambda repo_root: None)
+    monkeypatch.setattr(
+        "mad_skills.initialize.mismatched_repository_settings",
+        lambda repo_root, config: ["squash merges should be enabled"],
+    )
+    monkeypatch.setattr(
+        "mad_skills.initialize.missing_labels",
+        lambda repo_root, config: [("bug", {"color": "d73a4a"})],
+    )
+    configured = []
+    created = []
+    monkeypatch.setattr(
+        "mad_skills.initialize.configure_repository",
+        lambda repo_root, config: configured.append(repo_root),
+    )
+    monkeypatch.setattr(
+        "mad_skills.initialize.create_labels",
+        lambda repo_root, labels: created.append(labels),
+    )
+    answers = iter(["y"])
+
+    def prompt(message: str) -> str:
+        try:
+            return next(answers)
+        except StopIteration:
+            raise EOFError from None
+
+    proposals = initialize_interactive(
+        tmp_path,
+        project_type="general",
+        profile="light",
+        use_github=True,
+        use_issues=True,
+        prompt=prompt,
+    )
+
+    assert len(proposals) == 3
+    assert (tmp_path / ".agent/config.yaml").is_file()
+    assert (tmp_path / "AGENTS.md").is_file()
+    assert (tmp_path / "CLAUDE.md").is_file()
+    assert configured == []
+    assert created == []

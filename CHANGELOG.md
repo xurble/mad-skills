@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- `mad-skills init` now exits with a clear error instead of a traceback when a
+  prompt hits end of input; the GitHub prompts that run after files are written
+  skip their step on end of input.
 - Add opt-in `setup-nightly` and `nightly-implement` skills for per-project Codex
   schedules, scoped standing authorization, prerequisite checks without a trial
   run, and bounded medium-effort fixes with fresh high-effort reviews.
